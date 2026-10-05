@@ -1,0 +1,7 @@
+<?php
+// kp_config.php として置く。書いた項目だけが既定値を上書きする（kp_lib.php の $KP）。
+return [
+    'team'      => '〇〇後援会',          // 画面の右上に出す名前
+    'team_pass' => 'ここに合言葉',         // チームの合言葉。空ならだれでも記録できる
+    'public_url'=> 'https://example.com/kposting/',
+];

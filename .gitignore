@@ -1,0 +1,4 @@
+php/kp_config.php
+php/kp_data/*.sqlite*
+outputs/
+data/src/

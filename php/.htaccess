@@ -1,0 +1,8 @@
+AddHandler php-script .php
+DirectoryIndex index.php
+<Files "kp_config.php">
+  Require all denied
+</Files>
+<Files "kp_lib.php">
+  Require all denied
+</Files>
