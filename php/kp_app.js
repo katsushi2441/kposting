@@ -40,7 +40,7 @@
     return 2 * R * Math.asin(Math.sqrt(x));
   };
   const fmtKm = k => k < 1 ? Math.round(k * 1000) + 'm' : k.toFixed(1) + 'km';
-  const stn = x => x && x.station ? `${stn(x)}` : '';
+  const stn = x => x && x.station ? `（${esc(x.station)}）` : '';
   const st = id => (S.boards[id] || ['none'])[0];
   const todo = b => st(b.id) !== 'posted';
   function daysAgo(day) {
@@ -68,9 +68,12 @@
   function stationsGeo() {
     return { type: 'FeatureCollection', features: P.districts.filter(x => x.lon).map(x => ({ type: 'Feature', properties: { d: x.d }, geometry: { type: 'Point', coordinates: [x.lon, x.lat] } })) };
   }
-  function initMap() {
+  function cityBounds() {
     const bb = P.boards.reduce((a, b) => [Math.min(a[0], b.lon), Math.min(a[1], b.lat), Math.max(a[2], b.lon), Math.max(a[3], b.lat)], [999, 99, -999, -99]);
-    map = new maplibregl.Map({ container: 'map', style: 'https://tiles.openfreemap.org/styles/positron', bounds: [[bb[0], bb[1]], [bb[2], bb[3]]], fitBoundsOptions: { padding: 24 }, maxZoom: 18, attributionControl: { compact: true } });
+    return [[bb[0], bb[1]], [bb[2], bb[3]]];
+  }
+  function initMap() {
+    map = new maplibregl.Map({ container: 'map', style: 'https://tiles.openfreemap.org/styles/positron', bounds: cityBounds(), fitBoundsOptions: { padding: 24 }, maxZoom: 18, attributionControl: { compact: true } });
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-left');
     map.on('load', () => {
       map.addSource('areas', { type: 'geojson', data: areasGeo() });
@@ -262,6 +265,7 @@
       map.setLayoutProperty('boards', 'visibility', m === 'board' ? 'visible' : 'none');
       map.setLayoutProperty('board-label', 'visibility', m === 'board' ? 'visible' : 'none');
       map.resize();
+      if (m === 'dist' && sel?.t !== 'd') { sel = null; map.fitBounds(cityBounds(), { padding: 24 }); }
       $('#near').hidden = m !== 'board';
       legend();
       if (sel?.t === 'd') selectDistrict(sel.id); else if (sel?.t === 'b' && m === 'board') selectBoard(sel.id); else home();

@@ -44,7 +44,7 @@ $boot = ['demo' => (bool)cfg('demo'), 'login' => !authed(), 'team' => (string)cf
 <script type="application/ld+json"><?= json_encode($jsonld, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?></script>
 <link rel="icon" href="kp_favicon.png">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/4.7.1/maplibre-gl.css">
-<link rel="stylesheet" href="kp.css?v=1">
+<link rel="stylesheet" href="kp.css?v=2">
 <?= (string)cfg('track_js') ?>
 </head>
 <body>
@@ -113,6 +113,6 @@ $boot = ['demo' => (bool)cfg('demo'), 'login' => !authed(), 'team' => (string)cf
 
 <script>window.KP = <?= json_encode($boot, JSON_UNESCAPED_UNICODE) ?>;</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/4.7.1/maplibre-gl.js"></script>
-<script src="kp_app.js?v=1"></script>
+<script src="kp_app.js?v=3"></script>
 </body>
 </html>
