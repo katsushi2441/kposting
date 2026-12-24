@@ -11,6 +11,7 @@ date_default_timezone_set('Asia/Tokyo');   // 記録の日時は日本時間
 
 $KP = [
     'site'       => 'Kurage ポスティング記録',
+    'mode'       => 'election',                          // election: 選挙の掲示場と投票区／flyer: 案件ごとの商用チラシ配布（flyer.php）
     'team'       => '',                                  // 画面の右上に出す陣営・団体の名前
     'team_pass'  => '',                                  // 合言葉。空ならだれでも記録できる（社内LANや Basic 認証の内側に置くとき）
     'db'         => __DIR__ . '/kp_data/kposting.sqlite',
@@ -50,7 +51,16 @@ CREATE TABLE IF NOT EXISTS board_state(id TEXT PRIMARY KEY, status TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS board_log(id INTEGER PRIMARY KEY, board TEXT NOT NULL, status TEXT NOT NULL, who TEXT, memo TEXT, at TEXT);
 CREATE TABLE IF NOT EXISTS dist_log(id INTEGER PRIMARY KEY, d TEXT NOT NULL, day TEXT NOT NULL, qty INTEGER NOT NULL DEFAULT 0, who TEXT, memo TEXT, at TEXT);
 CREATE INDEX IF NOT EXISTS dist_log_d ON dist_log(d, day);
+CREATE TABLE IF NOT EXISTS login_try(ip TEXT, at INTEGER);
+CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY, client TEXT NOT NULL, title TEXT NOT NULL, from_day TEXT, to_day TEXT, token TEXT NOT NULL, at TEXT);
+CREATE TABLE IF NOT EXISTS job_area(job INTEGER NOT NULL, d TEXT NOT NULL, plan INTEGER NOT NULL, PRIMARY KEY(job, d));
+CREATE TABLE IF NOT EXISTS no_post(id INTEGER PRIMARY KEY, lat REAL NOT NULL, lon REAL NOT NULL, label TEXT NOT NULL, reason TEXT, who TEXT, at TEXT, gone TEXT);
 SQL);
+    // 前の版の表に列を足す（案件・持ち帰った部数・取り消した日時と人）
+    $cols = array_column($pdo->query('PRAGMA table_info(dist_log)')->fetchAll(), 'name');
+    foreach (['job' => 'INTEGER NOT NULL DEFAULT 0', 'back' => 'INTEGER NOT NULL DEFAULT 0', 'gone' => 'TEXT', 'gone_who' => 'TEXT'] as $c => $t) {
+        if (!in_array($c, $cols, true)) { $pdo->exec("ALTER TABLE dist_log ADD COLUMN $c $t"); }
+    }
     if (cfg('demo')) { demo_reset_if_old($pdo); }
     return $pdo;
 }
@@ -115,10 +125,38 @@ function json_out($v, int $code = 200): void
     exit;
 }
 
+/** ログインの記憶は、置いたフォルダと合言葉ごとに分ける（同じホストに2つ置いても混ざらない・合言葉を変えると入り直し） */
+function kp_session(): void
+{
+    if (session_status() === PHP_SESSION_ACTIVE) { return; }
+    session_name('kp_' . substr(hash('sha256', __DIR__ . '|' . (string)cfg('team_pass')), 0, 16));
+    // https のときだけ Cookie に Secure を付ける（手前の中継が https を受ける置き方も含む）
+    $https = (($_SERVER['HTTPS'] ?? '') !== '' && $_SERVER['HTTPS'] !== 'off') || ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https';
+    session_start(['cookie_httponly' => true, 'cookie_samesite' => 'Lax', 'cookie_secure' => $https]);
+}
+
+/** 合言葉の間違いは、1つの IP から10分に10回まで */
+function login_blocked(bool $failed = false): bool
+{
+    $p = db(); $ip = (string)($_SERVER['REMOTE_ADDR'] ?? ''); $t = time();
+    if ($failed) { $p->prepare('INSERT INTO login_try(ip,at) VALUES(?,?)')->execute([$ip, $t]); }
+    $p->prepare('DELETE FROM login_try WHERE at<?')->execute([$t - 600]);
+    $st = $p->prepare('SELECT COUNT(*) FROM login_try WHERE ip=?'); $st->execute([$ip]);
+    return (int)$st->fetchColumn() >= 10;
+}
+
+function valid_day(string $d): bool
+{
+    return (bool)preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $d, $m) && checkdate((int)$m[2], (int)$m[3], (int)$m[1]);
+}
+
+/** CSV を表計算ソフトで開いたとき、式として動かさない */
+function cell($s): string { $s = (string)$s; return preg_match('/^[=+\-@\t\r]/', $s) ? "'" . $s : $s; }
+
 function authed(): bool
 {
     if ((string)cfg('team_pass') === '') { return true; }
-    if (session_status() !== PHP_SESSION_ACTIVE) { session_start(['cookie_httponly' => true, 'cookie_samesite' => 'Lax']); }
+    kp_session();
     return !empty($_SESSION['kp_ok']);
 }
 
@@ -130,11 +168,11 @@ function state(): array
     $boards = [];
     foreach ($p->query('SELECT id,status,who,at,memo FROM board_state') as $r) { $boards[$r['id']] = [$r['status'], $r['who'], $r['at'], $r['memo']]; }
     $dist = [];
-    foreach ($p->query('SELECT d, MAX(day) last, SUM(qty) qty, COUNT(*) n FROM dist_log GROUP BY d') as $r) {
+    foreach ($p->query('SELECT d, MAX(day) last, SUM(qty) qty, COUNT(*) n FROM dist_log WHERE gone IS NULL GROUP BY d') as $r) {
         $dist[$r['d']] = ['last' => $r['last'], 'qty' => (int)$r['qty'], 'n' => (int)$r['n']];
     }
     $log = $p->query("SELECT 'b' k, board ref, status, who, memo, at FROM board_log
-                      UNION ALL SELECT 'd', d, CAST(qty AS TEXT), who, memo, at FROM dist_log
+                      UNION ALL SELECT 'd', d, CAST(qty AS TEXT), who, memo, at FROM dist_log WHERE gone IS NULL
                       ORDER BY at DESC LIMIT 40")->fetchAll();
     return ['boards' => $boards ?: new stdClass(), 'dist' => $dist ?: new stdClass(), 'log' => $log, 'today' => date('Y-m-d')];
 }
@@ -149,12 +187,15 @@ function api(string $a): void
 
     if ($a === 'login') {
         if (!$post) { json_out(['error' => 'POST only'], 405); }
-        if (session_status() !== PHP_SESSION_ACTIVE) { session_start(['cookie_httponly' => true, 'cookie_samesite' => 'Lax']); }
+        kp_session();
+        if (login_blocked()) { json_out(['ok' => false, 'error' => '間違いが続いたので、10分ほど待ってください'], 429); }
         $ok = (string)cfg('team_pass') !== '' && hash_equals((string)cfg('team_pass'), (string)($in['pass'] ?? ''));
-        if ($ok) { session_regenerate_id(true); $_SESSION['kp_ok'] = 1; }
+        if ($ok) { session_regenerate_id(true); $_SESSION['kp_ok'] = 1; } else { login_blocked(true); }
         json_out(['ok' => $ok], $ok ? 200 : 403);
     }
     if (!authed()) { json_out(['error' => '合言葉を入れてください', 'login' => true], 401); }
+
+    if (cfg('mode') === 'flyer') { require_once __DIR__ . '/kp_flyer_lib.php'; flyer_api($a, $post, $in); }
 
     if ($a === 'state') { json_out(state()); }
 
@@ -182,7 +223,7 @@ function api(string $a): void
         $qty = (int)($in['qty'] ?? 0);
         $who = clip((string)($in['who'] ?? ''), 30); $memo = clip((string)($in['memo'] ?? ''), 200);
         if (!isset(district_ids()[$d])) { json_out(['error' => '投票区が正しくありません'], 400); }
-        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $day) || $day > date('Y-m-d')) { json_out(['error' => '配った日は今日までの日付で入れてください'], 400); }
+        if (!valid_day($day) || $day > date('Y-m-d')) { json_out(['error' => '配った日は今日までの日付で入れてください'], 400); }
         if ($qty < 0 || $qty > 100000) { json_out(['error' => '部数は0〜100,000で入れてください'], 400); }
         if ($who === '') { json_out(['error' => '記録する人の名前を入れてください'], 400); }
         db()->prepare('INSERT INTO dist_log(d,day,qty,who,memo,at) VALUES(?,?,?,?,?,?)')->execute([$d, $day, $qty, $who, $memo, now()]);
@@ -190,14 +231,17 @@ function api(string $a): void
     }
 
     if ($a === 'dist_log') {
-        $st = db()->prepare('SELECT id,day,qty,who,memo,at FROM dist_log WHERE d=? ORDER BY day DESC, id DESC LIMIT 30');
+        $st = db()->prepare('SELECT id,day,qty,who,memo,at FROM dist_log WHERE d=? AND gone IS NULL ORDER BY day DESC, id DESC LIMIT 30');
         $st->execute([(string)($in['d'] ?? '')]);
         json_out(['log' => $st->fetchAll()]);
     }
 
     if ($a === 'dist_del' && $post) {
-        db()->prepare('DELETE FROM dist_log WHERE id=?')->execute([(int)($in['id'] ?? 0)]);
-        json_out(state());
+        // 消した記録も、だれがいつ消したかと一緒に残す（画面と CSV には出さない）
+        $who = clip((string)($in['who'] ?? ''), 30);
+        if ($who === '') { json_out(['error' => '消す人の名前を入れてください'], 400); }
+        db()->prepare('UPDATE dist_log SET gone=?, gone_who=? WHERE id=? AND gone IS NULL')->execute([now(), $who, (int)($in['id'] ?? 0)]);
+        json_out(cfg('mode') === 'flyer' ? flyer_state((int)($in['job'] ?? 0)) : state());
     }
 
     if ($a === 'csv') {
@@ -210,15 +254,15 @@ function api(string $a): void
             $st = places()['districts'];
             $name = array_column($st, 'station', 'd');
             fputcsv($o, ['投票区', '投票所', '配った日', '部数', '記録した人', 'メモ', '記録日時']);
-            foreach (db()->query('SELECT d,day,qty,who,memo,at FROM dist_log ORDER BY CAST(d AS INTEGER), day') as $r) {
-                fputcsv($o, [$r['d'], $name[$r['d']] ?? '', $r['day'], $r['qty'], $r['who'], $r['memo'], $r['at']]);
+            foreach (db()->query('SELECT d,day,qty,who,memo,at FROM dist_log WHERE gone IS NULL ORDER BY CAST(d AS INTEGER), day') as $r) {
+                fputcsv($o, [$r['d'], $name[$r['d']] ?? '', $r['day'], $r['qty'], cell($r['who']), cell($r['memo']), $r['at']]);
             }
         } else {
             $s = state()['boards'];
             fputcsv($o, ['掲示場', '投票区', '設置場所', '所在地', '状態', '記録した人', '記録日時', 'メモ', '緯度', '経度']);
             foreach (places()['boards'] as $b) {
                 $x = $s[$b['id']] ?? ['none', '', '', ''];
-                fputcsv($o, [$b['id'], $b['d'], $b['name'], $b['addr'], KP_BOARD_STATUS[$x[0]] ?? $x[0], $x[1], $x[2], $x[3], $b['lat'], $b['lon']]);
+                fputcsv($o, [$b['id'], $b['d'], $b['name'], $b['addr'], KP_BOARD_STATUS[$x[0]] ?? $x[0], cell($x[1]), $x[2], cell($x[3]), $b['lat'], $b['lon']]);
             }
         }
         exit;

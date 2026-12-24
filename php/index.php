@@ -7,6 +7,7 @@ declare(strict_types=1);
 require __DIR__ . '/kp_lib.php';
 
 if (isset($_GET['api'])) { api((string)$_GET['api']); }
+if (cfg('mode') === 'flyer') { require __DIR__ . '/flyer.php'; exit; }
 
 $M = places()['meta'];
 $nBoards = count(places()['boards']);
@@ -113,6 +114,6 @@ $boot = ['demo' => (bool)cfg('demo'), 'login' => !authed(), 'team' => (string)cf
 
 <script>window.KP = <?= json_encode($boot, JSON_UNESCAPED_UNICODE) ?>;</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/4.7.1/maplibre-gl.js"></script>
-<script src="kp_app.js?v=3"></script>
+<script src="kp_app.js?v=4"></script>
 </body>
 </html>

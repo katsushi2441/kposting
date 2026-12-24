@@ -188,8 +188,8 @@
       const h = $('#d-hist'); if (!h || sel?.id !== d) return;
       h.innerHTML = j.log.map(r => `<li><span>${esc(r.day)}　${Number(r.qty).toLocaleString()}部${r.memo ? '：' + esc(r.memo) : ''}</span><span class="hint">${esc(r.who)}<button class="x" data-del="${r.id}" aria-label="この記録を消す">×</button></span></li>`).join('') || '<li class="hint">まだ記録はありません</li>';
       h.querySelectorAll('[data-del]').forEach(btn => btn.onclick = async () => {
-        if (!confirm('この配布の記録を消しますか？')) return;
-        S = await api('dist_del', { id: Number(btn.dataset.del) }); refreshAll(); selectDistrict(d);
+        const w = needWho(); if (!w || !confirm('この配布の記録を消しますか？')) return;
+        S = await api('dist_del', { id: Number(btn.dataset.del), who: w }); refreshAll(); selectDistrict(d);
       });
       return;
     }
@@ -281,7 +281,7 @@
     $('#login').onsubmit = async e => {
       e.preventDefault();
       const r = await fetch('?api=login', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-KP': '1' }, body: JSON.stringify({ pass: $('#pass').value }) });
-      if (r.ok) location.reload(); else toast('合言葉が違います');
+      if (r.ok) location.reload(); else toast(r.status === 429 ? '間違いが続いたので、10分ほど待ってください' : '合言葉が違います');
     };
   }
 

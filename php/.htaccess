@@ -6,3 +6,9 @@ DirectoryIndex index.php
 <Files "kp_lib.php">
   Require all denied
 </Files>
+<Files "kp_flyer_lib.php">
+  Require all denied
+</Files>
+<Files "flyer.php">
+  Require all denied
+</Files>
